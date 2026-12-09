@@ -221,6 +221,16 @@ jobs:
       # same prebuilt module the app ships, and checks each runs a command.
       - name: Local terminal check
         run: node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON apps/desktop/scripts/check-local-shells.mjs
+      # Keys kept in an SSH agent (Bitwarden): Windows' own OpenSSH agent
+      # stands in, on the same pipe Bitwarden's agent uses.
+      - name: SSH agent check
+        run: |
+          Set-Service ssh-agent -StartupType Manual
+          Start-Service ssh-agent
+          ssh-keygen -q -t ed25519 -N '' -f "$env:RUNNER_TEMP\agent-check" -C agent-check
+          ssh-add "$env:RUNNER_TEMP\agent-check"
+          node --experimental-strip-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON apps/desktop/scripts/check-ssh-agent.mjs
+          Stop-Service ssh-agent
       - name: Build installer
         run: npm run dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

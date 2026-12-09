@@ -1,6 +1,13 @@
-import { Check, Copy, KeyRound, Plus, Upload, UserRound, X } from 'lucide-react'
+import { Check, Copy, KeyRound, Plus, RefreshCw, Upload, UserRound, Vault as VaultIcon, X } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
-import { certificateProblem, parseCertificate, type IdentityView, type KeyView, type VaultSnapshot } from '@termterm/app'
+import {
+  certificateProblem,
+  parseCertificate,
+  type AgentStatus,
+  type IdentityView,
+  type KeyView,
+  type VaultSnapshot,
+} from '@termterm/app'
 import { api } from '../api'
 import { useAppInfo } from '../Update'
 import { Button, Empty, ErrorText, Field, PasswordInput, useAction, useSplitClass } from '../ui'
@@ -8,13 +15,16 @@ import { Button, Empty, ErrorText, Field, PasswordInput, useAction, useSplitClas
 type Mode =
   | { kind: 'generate' }
   | { kind: 'import' }
+  | { kind: 'agent' }
   | { kind: 'view'; id: string }
   | { kind: 'identity'; id: string | null }
 
 export function KeychainPage({ snapshot }: { snapshot: VaultSnapshot }) {
   const [mode, setMode] = useState<Mode | null>(null)
   // A member of a shared vault can connect with it, but not change it.
-  const canManage = (useAppInfo()?.capabilities.keys ?? true) && !snapshot.readOnly
+  const info = useAppInfo()
+  const canManage = (info?.capabilities.keys ?? true) && !snapshot.readOnly
+  const canUseAgent = !!info?.capabilities.sshAgent && !snapshot.readOnly
   const viewed = mode?.kind === 'view' ? snapshot.keys.find((k) => k.id === mode.id) : undefined
   const identity = mode?.kind === 'identity' && mode.id ? snapshot.identities.find((i) => i.id === mode.id) : undefined
 
@@ -31,6 +41,11 @@ export function KeychainPage({ snapshot }: { snapshot: VaultSnapshot }) {
                 <Upload size={15} /> Import key
               </Button>
             </>
+          )}
+          {canUseAgent && (
+            <Button onClick={() => setMode({ kind: 'agent' })} title="A key that stays in Bitwarden (or another SSH agent)">
+              <VaultIcon size={15} /> Key from SSH agent
+            </Button>
           )}
           {!snapshot.readOnly && (
             <Button onClick={() => setMode({ kind: 'identity', id: null })} title="A login that several hosts can share">
@@ -59,7 +74,10 @@ export function KeychainPage({ snapshot }: { snapshot: VaultSnapshot }) {
                     </span>
                     <span className="card-text">
                       <strong>{k.label}</strong>
-                      <small>Type {k.keyType.replace(/^ssh-/, '').toUpperCase()}</small>
+                      <small>
+                        Type {k.keyType.replace(/^ssh-/, '').toUpperCase()}
+                        {k.agent ? ' · in SSH agent' : ''}
+                      </small>
                     </span>
                   </button>
                 </li>
@@ -111,6 +129,9 @@ export function KeychainPage({ snapshot }: { snapshot: VaultSnapshot }) {
       )}
       {mode?.kind === 'import' && (
         <ImportPanel onClose={() => setMode(null)} onDone={(id) => setMode({ kind: 'view', id })} />
+      )}
+      {mode?.kind === 'agent' && (
+        <AgentKeyPanel known={snapshot.keys} onClose={() => setMode(null)} onDone={(id) => setMode({ kind: 'view', id })} />
       )}
       {viewed && (
         <KeyPanel
@@ -211,6 +232,88 @@ function ImportPanel({ onClose, onDone }: { onClose: () => void; onDone: (id: st
   )
 }
 
+const sameKey = (a: string, b: string) => a.trim().split(/\s+/)[1] === b.trim().split(/\s+/)[1]
+
+/** Adds a key that stays in an SSH agent: Bitwarden's, or another. Only its public key comes into the vault. */
+function AgentKeyPanel({ known, onClose, onDone }: { known: KeyView[]; onClose: () => void; onDone: (id: string) => void }) {
+  const [status, setStatus] = useState<AgentStatus | null>(null)
+  const [labels, setLabels] = useState<Record<string, string>>({})
+  const { busy, error, run } = useAction()
+  const load = () => run(async () => setStatus(await api.agentStatus()))
+  useEffect(() => {
+    void load()
+  }, [])
+  const found = status?.agents.filter((a) => !a.error) ?? []
+  return (
+    <PanelShell title="Key from SSH agent" onClose={onClose}>
+      <div className="panel-body">
+        <p className="field-hint">
+          The private key stays in your SSH agent (for example Bitwarden). termterm keeps only the public key, and the
+          agent signs each login. Bitwarden can ask you to approve each use. Works on this computer and on others with the
+          same key in their agent, not on Android.
+        </p>
+        {status && found.length === 0 && (
+          <div className="warning" role="alert">
+            <span>
+              No SSH agent answered. In Bitwarden: open the desktop app, unlock it, and turn on <strong>Settings → Enable
+              SSH agent</strong>. On Windows, also turn off the <strong>OpenSSH Authentication Agent</strong> service. Then
+              look again.
+              {status.agents.map((a) => (
+                <span key={a.path} className="muted mono">
+                  <br />
+                  {a.path}: {a.error}
+                </span>
+              ))}
+            </span>
+          </div>
+        )}
+        {found.map((agent) => (
+          <section key={agent.path} aria-label={`Keys in ${agent.name}`}>
+            <h3 className="group-title">{agent.name}</h3>
+            <p className="field-hint mono">{agent.path}</p>
+            {agent.keys.length === 0 && <p className="muted">This agent offers no keys. Is Bitwarden unlocked?</p>}
+            <ul className="agent-keys">
+              {agent.keys.map((k) => {
+                const have = known.find((x) => sameKey(x.publicKey, k.publicKey))
+                const label = labels[k.publicKey] ?? k.comment ?? ''
+                return (
+                  <li key={k.publicKey} aria-label={k.comment || k.fingerprint}>
+                    <strong>{k.comment || '(no name)'}</strong>
+                    <small className="muted">
+                      {k.keyType.replace(/^ssh-/, '')} · <span className="mono">{k.fingerprint}</span>
+                    </small>
+                    {have ? (
+                      <small className="muted">In the vault as {have.label}</small>
+                    ) : (
+                      <span className="agent-key-add">
+                        <input
+                          aria-label={`Label for ${k.comment || k.fingerprint}`}
+                          placeholder="Label"
+                          value={label}
+                          onChange={(e) => setLabels({ ...labels, [k.publicKey]: e.target.value })}
+                        />
+                        <Button disabled={busy || !label.trim()} onClick={() => void run(async () => onDone(await api.addAgentKey(label, k.publicKey)))}>
+                          Add
+                        </Button>
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        ))}
+        <ErrorText error={error} />
+        <div className="panel-actions">
+          <Button disabled={busy} onClick={() => void load()}>
+            <RefreshCw size={14} /> Look again
+          </Button>
+        </div>
+      </div>
+    </PanelShell>
+  )
+}
+
 function KeyPanel({ item, usedBy, onClose }: { item: KeyView; usedBy: string[]; onClose: () => void }) {
   const [label, setLabel] = useState(item.label)
   const [copied, setCopied] = useState(false)
@@ -243,7 +346,11 @@ function KeyPanel({ item, usedBy, onClose }: { item: KeyView; usedBy: string[]; 
           <dt>Fingerprint</dt>
           <dd className="mono">{item.fingerprint}</dd>
           <dt>Private key</dt>
-          <dd>Stored encrypted{item.hasPassphrase ? ', with passphrase' : ''}</dd>
+          <dd>
+            {item.agent
+              ? 'In your SSH agent (such as Bitwarden), on each computer that uses it. Never stored in termterm. Not usable on Android.'
+              : `Stored encrypted${item.hasPassphrase ? ', with passphrase' : ''}`}
+          </dd>
           <dt>Used by</dt>
           <dd>{usedBy.length ? usedBy.join(', ') : 'Nothing yet'}</dd>
         </dl>

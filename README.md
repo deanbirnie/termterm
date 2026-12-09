@@ -487,6 +487,12 @@ with **dry run** ticked.
 - Server host keys are trusted on first use and stored in the vault, so a
   changed key is flagged on all your devices. Credentials are not sent until
   the host key is accepted.
+- Keys in an SSH agent (Bitwarden, 1Password, OpenSSH's own; desktop):
+  only the public key (and any certificate) is stored in the vault; the
+  agent on the computer signs each login and may ask the user to approve it.
+  termterm never sees those private keys. With agent forwarding on, a
+  server's sign requests for them are passed to the agent, so its approval
+  prompt still appears.
 - Shared vaults: each sync server account has an X25519 key pair. Its
   private key is on the server sealed with the account's own key; its public
   key can be fetched by anyone signed in there, to add the account to a
