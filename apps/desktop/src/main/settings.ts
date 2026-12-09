@@ -41,6 +41,11 @@ export class SettingsStore {
           : undefined,
       autoCheckUpdates: raw?.autoCheckUpdates !== false,
       keepTabsOnVaultSwitch: raw?.keepTabsOnVaultSwitch === true,
+      // A socket or pipe path; anything else (or empty) means "look in the usual places".
+      sshAgentPath:
+        typeof raw?.sshAgentPath === 'string' && raw.sshAgentPath.trim() && !/[\0-\x1f]/.test(raw.sshAgentPath)
+          ? raw.sshAgentPath.trim().slice(0, 1024)
+          : undefined,
       autoLockMinutes:
         Number.isFinite(minutes) && minutes >= 0 && minutes <= 24 * 60
           ? Math.floor(minutes)

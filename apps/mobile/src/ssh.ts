@@ -229,6 +229,7 @@ export function createSsh(vault: VaultService, events: SshEvents) {
         if (hops.length === 0 && forwardAgent && host.data.agentForward) {
           agentKeys = scope
             .keys()
+            .filter((k) => k.source !== 'agent') // a computer's agent is not here
             .map((k) => ({
               name: k.label,
               privateKey: k.privateKey,
@@ -239,6 +240,11 @@ export function createSsh(vault: VaultService, events: SshEvents) {
         if (host.data.proxy) hop.proxy = host.data.proxy
         if (host.data.keyId) {
           const key = scope.key(host.data.keyId)
+          if (key?.type === 'key' && key.data.source === 'agent') {
+            throw new Error(
+              `${host.data.label} logs in with "${key.data.label}", a key in an SSH agent on a computer (such as Bitwarden): not available on Android.`,
+            )
+          }
           if (key?.type === 'key') {
             hop.privateKey = key.data.privateKey
             hop.passphrase = key.data.passphrase

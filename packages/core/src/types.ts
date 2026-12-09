@@ -161,14 +161,20 @@ export interface MemberKeyData {
   keyType: string
   publicKey: string
   certificate?: string
-  /** JSON {privateKey, passphrase?}, sealed with the account key */
+  /** JSON {privateKey, passphrase?}, sealed with the account key; empty for a key in the member's SSH agent */
   sealedPrivate: string
+  source?: 'agent'
 }
 
 export interface KeyData {
   label: string
-  /** OpenSSH or PEM private key */
+  /** OpenSSH or PEM private key; empty for a key in an SSH agent */
   privateKey: string
+  /**
+   * `agent`: the private key stays in an SSH agent on the computer (such as
+   * Bitwarden's), which signs for it; only the public key is kept here.
+   */
+  source?: 'agent'
   /** OpenSSH public key line */
   publicKey: string
   keyType: string

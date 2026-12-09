@@ -1,3 +1,4 @@
+import { agentStatus, useAgentPathFrom } from './ssh-agent'
 import { homedir, hostname } from 'node:os'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -71,6 +72,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   const settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'))
+  useAgentPathFrom(() => settings.get().sshAgentPath)
   // Where the vault key is kept for unlocking without the master password.
   // With Windows Hello set up, it is locked behind Hello (face, fingerprint or
   // PIN) and asked for on the lock screen. Otherwise it is the operating
@@ -202,6 +204,9 @@ if (!app.requestSingleInstanceLock()) {
   handle('host:save', (id: string | null, input) => vault.saveHost(id, input))
   handle('key:generate', (label: string, type: 'ed25519' | 'rsa') => vault.generateKey(label, type))
   handle('key:import', (input) => vault.importKey(input))
+  handle('agent:status', () => agentStatus(settings.get().sshAgentPath))
+  handle('key:addAgent', (label: string, publicKey: string) => vault.addAgentKey(String(label), String(publicKey)))
+  handle('memberKey:agent', (publicKey: string) => vault.useAgentMemberKey(String(publicKey)))
   handle('key:rename', (id: string, label: string) => vault.renameKey(id, label))
   handle('vault:add', (name: string) => vault.addVault(String(name)))
   handle('vault:rename', (id: string, name: string) => vault.renameVault(String(id), String(name)))
@@ -373,6 +378,7 @@ if (!app.requestSingleInstanceLock()) {
       capabilities: {
         ssh: true,
         keys: true,
+        sshAgent: true,
         biometricUnlock: useHello,
         biometricName: useHello ? 'Windows Hello' : undefined,
         localTerminal: true,

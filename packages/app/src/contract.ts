@@ -147,6 +147,23 @@ export interface KeyView {
   hasPassphrase: boolean
   /** Its OpenSSH certificate, if one was added. */
   certificate?: string
+  /** The private key is in an SSH agent on a computer (such as Bitwarden), not in the vault. */
+  agent?: boolean
+}
+
+/** A key an SSH agent on this computer offers. */
+export interface AgentKeyView {
+  /** OpenSSH public key line */
+  publicKey: string
+  keyType: string
+  fingerprint: string
+  /** What the agent calls it (Bitwarden: the item's name). */
+  comment: string
+}
+
+/** The SSH agents found on this computer, and their keys. */
+export interface AgentStatus {
+  agents: Array<{ path: string; name: string; keys: AgentKeyView[]; error?: string }>
 }
 
 export interface SnippetView {
@@ -278,6 +295,11 @@ export interface Settings {
    * Off: switching closes them, after saying so.
    */
   keepTabsOnVaultSwitch: boolean
+  /**
+   * Where the SSH agent is (a socket, or a Windows pipe); unset: look in the
+   * usual places, Bitwarden's included. This computer only.
+   */
+  sshAgentPath?: string
 }
 
 export interface AppInfo {
@@ -291,6 +313,8 @@ export interface AppInfo {
     ssh: boolean
     /** Can generate and import SSH keys. */
     keys: boolean
+    /** Can use keys in an SSH agent on this computer (desktop). */
+    sshAgent?: boolean
     /** Unlocks with a fingerprint, face or PIN check, rather than opening unlocked at launch. */
     biometricUnlock: boolean
     /** What the check is called on this device, for example "Windows Hello". */
@@ -489,6 +513,10 @@ export interface TermtermApi {
   saveHost(id: string | null, input: HostInput): Promise<string>
   generateKey(label: string, type: 'ed25519' | 'rsa'): Promise<string>
   importKey(input: KeyImportInput): Promise<string>
+  /** The SSH agents on this computer (Bitwarden's among them) and the keys they offer. Desktop only. */
+  agentStatus(): Promise<AgentStatus>
+  /** Adds a key that stays in an SSH agent: only its public key is kept in the vault. */
+  addAgentKey(label: string, publicKey: string): Promise<string>
   renameKey(id: string, label: string): Promise<void>
   /** A new, empty vault on this device; returns its id. */
   addVault(name: string): Promise<string>
@@ -532,6 +560,8 @@ export interface TermtermApi {
   /** Your own key for the shared vault shown: made here, or imported (with its certificate, if any). */
   generateMemberKey(type: 'ed25519' | 'rsa'): Promise<void>
   importMemberKey(input: KeyImportInput): Promise<void>
+  /** Your own key for the shared vault shown, kept in your SSH agent: only its public key goes into the vault. */
+  useAgentMemberKey(publicKey: string): Promise<void>
   setMemberKeyCertificate(certificate: string | null): Promise<void>
   removeMemberKey(): Promise<void>
   /** Shows another vault; every page then lists that vault's items. */

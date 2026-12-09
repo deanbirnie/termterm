@@ -1,5 +1,7 @@
-// Checks the desktop's certificate login, agent forwarding and proxies
-// against a real OpenSSH server (sshd and ssh-keygen must be installed):
+// Checks the desktop's certificate login, agent forwarding, proxies and keys
+// kept in an SSH agent (as Bitwarden keeps them) against a real OpenSSH
+// server and OpenSSH's own ssh-agent (sshd, ssh-agent, ssh-add and ssh-keygen
+// must be installed):
 //
 //   node --experimental-strip-types apps/desktop/scripts/check-openssh.mjs
 //
@@ -13,7 +15,8 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import ssh2 from 'ssh2'
-import { certificateKey, useCertificates, VaultAgent } from '../src/main/ssh-auth.ts'
+import { agentCertificateKey, certificateKey, useCertificates, VaultAgent } from '../src/main/ssh-auth.ts'
+import { agentHolding, agentLoginKeys, agentStatus, ConnectionAgent, relayToAgent, useAgentPathFrom } from '../src/main/ssh-agent.ts'
 import { connectThroughProxy } from '../src/main/proxy.ts'
 
 const { Client } = ssh2
@@ -106,13 +109,20 @@ const http = createServer((c) => {
 await new Promise((r) => setTimeout(r, 100))
 
 // ---- logging in ----
+// ---- an SSH agent holding the plain keys (the certificates stay with termterm, as Bitwarden has none) ----
+const agentSock = join(dir, 'agent.sock')
+const sshAgent = spawn('ssh-agent', ['-D', '-a', agentSock], { stdio: 'ignore' })
+for (let i = 0; i < 50 && !existsSync(agentSock); i++) await new Promise((r) => setTimeout(r, 100))
+for (const name of ['ed', 'rsa', 'ec']) execFileSync('ssh-add', ['-q', join(dir, name)], { env: { ...process.env, SSH_AUTH_SOCK: agentSock } })
+useAgentPathFrom(() => agentSock)
+
 /** Logs in with `key` (over `sock` if given), runs `command`, returns its output. */
-function run(key, command, { sock, agent } = {}) {
+function run(key, command, { sock, agent, forward = !!agent } = {}) {
   return new Promise((resolve, reject) => {
     const client = new Client()
     client
       .on('ready', () =>
-        client.exec(command, agent ? { agentForward: true } : {}, (err, stream) => {
+        client.exec(command, forward ? { agentForward: true } : {}, (err, stream) => {
           if (err) return reject(err)
           let out = ''
           stream.on('data', (d) => (out += d)).stderr.on('data', (d) => (out += d))
@@ -130,7 +140,8 @@ function run(key, command, { sock, agent } = {}) {
         ...(sock ? { sock } : {}),
         ...(agent ? { agent } : {}),
         hostVerifier: () => true,
-        authHandler: [{ type: 'publickey', username: user, key }],
+        ...(process.env.SSH_DEBUG ? { debug: (m) => console.error(m) } : {}),
+        authHandler: [key === 'agent' ? { type: 'agent', username: user, agent } : { type: 'publickey', username: user, key }],
       })
     useCertificates(client)
   })
@@ -171,6 +182,46 @@ try {
   assert.match(await run(login, onward, { agent: rsaOnly }), /onward-ok/)
   step('an RSA certificate signs with SHA-2 through the forwarded agent')
 
+  // ---- keys kept in an SSH agent ----
+  const status = await agentStatus(agentSock)
+  assert.equal(status.agents.length, 1)
+  assert.deepEqual(status.agents[0].keys.map((k) => k.keyType).sort(), ['ecdsa-sha2-nistp256', 'ssh-ed25519', 'ssh-rsa'])
+  step('the agent and the keys it offers are listed')
+
+  for (const name of ['ed', 'rsa', 'ec']) {
+    const real = await agentHolding(read(`${name}.pub`), name, agentSock)
+    const { key, keys } = agentLoginKeys(read(`${name}.pub`), read(`${name}-cert.pub`), agentCertificateKey)
+    assert.equal(keys.length, 2)
+    assert.equal(await run('agent', 'echo agent-$USER', { agent: new ConnectionAgent({ agent: real, key, keys }, null), forward: false }), `agent-${user}`)
+  }
+  step('ed25519, RSA and ECDSA keys in the agent log in with their certificates, the agent signing')
+
+  await assert.rejects(agentHolding(read('plain.pub'), 'plain', agentSock), /not among the keys your SSH agent offers/)
+  await assert.rejects(agentHolding(read('ed.pub'), 'ed', join(dir, 'no-agent.sock')), /no SSH agent answered/)
+  step('a key the agent does not have, or no agent at all, is reported before connecting')
+
+  // An agent that lists the key but will not sign (a refused approval prompt).
+  const refusing = new VaultAgent([{ label: 'ed', privateKey: '', publicKey: read('ed.pub'), source: 'agent' }], () => Promise.reject(new Error('no')))
+  const refusingSock = join(dir, 'refusing.sock')
+  const refuser = createServer((c) => refusing.getStream((_e, stream) => c.pipe(stream).pipe(c))).listen(refusingSock)
+  await new Promise((r) => refuser.once('listening', r))
+  {
+    const real = await agentHolding(read('ed.pub'), 'ed', refusingSock)
+    const { key, keys } = agentLoginKeys(read('ed.pub'), read('ed-cert.pub'), agentCertificateKey)
+    await assert.rejects(
+      run('agent', 'true', { agent: new ConnectionAgent({ agent: real, key, keys }, null), forward: false }),
+      /did not sign: it refused, or the use was not approved/,
+    )
+  }
+  refuser.close()
+  step('an agent that refuses to sign is reported as such')
+
+  const forwarded = new VaultAgent([{ label: 'ed', privateKey: '', publicKey: read('ed.pub'), certificate: read('ed-cert.pub'), source: 'agent' }], relayToAgent)
+  assert.match(await run(login, onward, { agent: forwarded }), /onward-ok/)
+  const rsaForwarded = new VaultAgent([{ label: 'rsa', privateKey: '', publicKey: read('rsa.pub'), certificate: read('rsa-cert.pub'), source: 'agent' }], relayToAgent)
+  assert.match(await run(login, onward, { agent: rsaForwarded }), /onward-ok/)
+  step('agent forwarding offers keys kept in the agent too, which it signs for (RSA with SHA-2)')
+
   const via = (kind, password = 'proxy-pass') =>
     connectThroughProxy({ kind, host: '127.0.0.1', port: (kind === 'http' ? http : socks).address().port, username: 'proxy-user', password }, '127.0.0.1', port)
   assert.equal(await run(login, 'echo via-socks', { sock: await via('socks5') }), 'via-socks')
@@ -192,6 +243,7 @@ try {
   process.exitCode = 1
 } finally {
   server.kill()
+  sshAgent.kill()
   socks.close()
   http.close()
 }

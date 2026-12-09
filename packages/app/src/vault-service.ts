@@ -60,7 +60,7 @@ import type {
   SyncStatus,
   VaultSnapshot,
 } from './contract.ts'
-import { fingerprintOfPublicLine } from './fingerprint.ts'
+import { fingerprintOfPublicLine, keyTypeOfBlob } from './fingerprint.ts'
 import { certificateMatchesKey, parseCertificate } from './certificate.ts'
 import { parseKnownHosts, parseSshConfig, type ConfigHost, type KnownHostEntry } from './ssh-import.ts'
 import type { Platform } from './platform.ts'
@@ -876,6 +876,7 @@ export class VaultService {
           fingerprint: fingerprintOfPublicLine(data.publicKey),
           hasPassphrase: !!data.passphrase,
           ...(data.certificate ? { certificate: data.certificate } : {}),
+          ...(data.source === 'agent' ? { agent: true } : {}),
         }))
         .sort(byLabel),
       snippets: v
@@ -1030,6 +1031,22 @@ export class VaultService {
     this.writable()
     if (type !== 'ed25519' && type !== 'rsa') throw new Error('Unsupported key type')
     const key = await this.platform.keys.generate(required(label, 'Label', 128), type)
+    return this.v.put('key', key).id
+  }
+
+  /** A key whose private half stays in an SSH agent (Bitwarden, 1Password, OpenSSH's own). */
+  addAgentKey(label: string, publicKey: string): string {
+    this.writable()
+    const line = checkPublicKeyLine(publicKey)
+    const existing = this.v.list<KeyData>('key').find((k) => samePublicKey(k.data.publicKey, line))
+    if (existing) throw new Error(`This key is already in the vault, as "${existing.data.label}"`)
+    const key: KeyData = {
+      label: required(label, 'Label', 128),
+      privateKey: '',
+      publicKey: line,
+      keyType: line.split(' ')[0]!,
+      source: 'agent',
+    }
     return this.v.put('key', key).id
   }
 
@@ -1200,13 +1217,15 @@ export class VaultService {
     }
 
     for (const { id, data } of of<KeyData>('key')) {
-      const privateKey = str(data.privateKey)
+      const agent = data.source === 'agent'
+      const privateKey = agent ? '' : (str(data.privateKey) ?? '')
       const publicKey = str(data.publicKey, 16 * 1024)
-      if (!privateKey || !publicKey) { result.skipped++; continue }
+      if ((!privateKey && !agent) || !publicKey) { result.skipped++; continue }
       const key: KeyData = {
         label: str(data.label, 128) || 'Imported key',
         privateKey,
         publicKey,
+        ...(agent ? { source: 'agent' as const } : {}),
         keyType: str(data.keyType, 64) || publicKey.split(' ')[0] || '',
         ...(str(data.passphrase, 1024) ? { passphrase: data.passphrase } : {}),
         ...(str(data.certificate, 16 * 1024) && certificateMatchesKey(data.certificate!, publicKey) ? { certificate: data.certificate!.trim() } : {}),
@@ -2072,10 +2091,15 @@ export class VaultService {
       keyType: key.keyType,
       publicKey: key.publicKey,
       ...(key.certificate ? { certificate: key.certificate } : {}),
-      sealedPrivate: account.sealer.sealText(
-        JSON.stringify({ privateKey: key.privateKey, ...(key.passphrase ? { passphrase: key.passphrase } : {}) }),
-        memberKeyContext(vaultId),
-      ),
+      // A key in an SSH agent has no private half here: the member's agent signs.
+      sealedPrivate:
+        key.source === 'agent'
+          ? ''
+          : account.sealer.sealText(
+              JSON.stringify({ privateKey: key.privateKey, ...(key.passphrase ? { passphrase: key.passphrase } : {}) }),
+              memberKeyContext(vaultId),
+            ),
+      ...(key.source === 'agent' ? { source: 'agent' as const } : {}),
     }
     this.others.get(vaultId)!.put('memberKey', data, id)
   }
@@ -2084,6 +2108,12 @@ export class VaultService {
     const { me } = this.memberKeyAccount()
     if (type !== 'ed25519' && type !== 'rsa') throw new Error('Unsupported key type')
     this.putMemberKey(await this.platform.keys.generate(`${me} (own key)`, type))
+  }
+
+  async useAgentMemberKey(publicKey: string): Promise<void> {
+    const { me } = this.memberKeyAccount()
+    const line = checkPublicKeyLine(publicKey)
+    this.putMemberKey({ label: `${me} (own key, in SSH agent)`, privateKey: '', publicKey: line, keyType: line.split(' ')[0]!, source: 'agent' })
   }
 
   async importMemberKey(input: KeyImportInput): Promise<void> {
@@ -2120,11 +2150,12 @@ export class VaultService {
     if (!me || !serverId || item.data.username !== me || item.id !== `${memberTag(me)}-key`) return undefined
     const account = this.accountOrNull(serverId)
     if (!account) return undefined
+    const { sealedPrivate: _s, username: _u, ...rest } = item.data
+    if (item.data.source === 'agent') return { ...item, type: 'key', data: { ...rest, privateKey: '', source: 'agent' } }
     const secret = JSON.parse(account.sealer.openText(item.data.sealedPrivate, memberKeyContext(vaultId))) as {
       privateKey: string
       passphrase?: string
     }
-    const { sealedPrivate: _s, username: _u, ...rest } = item.data
     return { ...item, type: 'key', data: { ...rest, ...secret } }
   }
 
@@ -2436,6 +2467,28 @@ export class VaultService {
       if (!(e instanceof SyncError && e.status === 404)) throw e // already gone there
     }
   }
+}
+
+/** An OpenSSH public key line (type, base64, optional comment), checked and trimmed. */
+function checkPublicKeyLine(text: string): string {
+  const line = (text ?? '').trim().split(/\r?\n/)[0]!.trim()
+  const [type, b64] = line.split(/\s+/)
+  if (!type || !b64 || !/^(ssh-|ecdsa-|sk-)/.test(type) || /-cert-v01@openssh\.com$/.test(type)) {
+    throw new Error('Not an OpenSSH public key')
+  }
+  let inside: string
+  try {
+    inside = keyTypeOfBlob(fromBase64(b64))
+  } catch {
+    throw new Error('Not an OpenSSH public key')
+  }
+  if (inside !== type) throw new Error('Not an OpenSSH public key')
+  return line.slice(0, 16 * 1024)
+}
+
+/** Whether two public key lines are the same key (comments aside). */
+function samePublicKey(a: string, b: string): boolean {
+  return a.trim().split(/\s+/).slice(0, 2).join(' ') === b.trim().split(/\s+/).slice(0, 2).join(' ')
 }
 
 /** A vault entry's server-side state, from the server's list of vaults. */

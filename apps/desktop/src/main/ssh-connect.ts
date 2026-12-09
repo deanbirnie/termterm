@@ -13,7 +13,8 @@ import { fingerprintOf, MAX_JUMPS, type VaultScope, type VaultService } from '@t
 import { DEFAULT_KEEPALIVE_SECONDS, type ProxyConfig } from '@termterm/core'
 import { keyTypeOfBlob } from './keys'
 import { connectThroughProxy } from './proxy'
-import { certificateKey, useCertificates, VaultAgent } from './ssh-auth'
+import { agentCertificateKey, certificateKey, useCertificates, VaultAgent } from './ssh-auth'
+import { agentHolding, agentLoginKeys, agentPath, ConnectionAgent, relayToAgent } from './ssh-agent'
 
 export type PromptBody = SshPrompt extends infer P
   ? P extends SshPrompt
@@ -80,8 +81,10 @@ export interface Hop {
   keepAlive: number
   /** Environment variables for the shell (the target only). */
   env?: Record<string, string>
-  /** An OpenSSH certificate for `privateKey`, tried before the key on its own. */
+  /** An OpenSSH certificate for the key, tried before the key on its own. */
   certificate?: string
+  /** The key is in an SSH agent on this computer (such as Bitwarden's), which signs for it. */
+  agentKey?: { publicKey: string; label: string }
   /** The proxy to reach this server through (the first server only). */
   proxy?: ProxyConfig
   /** Offered to the server for agent forwarding (terminals to the target only). */
@@ -124,7 +127,10 @@ export function planConnection(service: VaultService, target: ConnectTarget): Ho
     }
     if (keyId) {
       const key = vault.key(keyId)
-      if (key?.type === 'key') {
+      if (key?.type === 'key' && key.data.source === 'agent') {
+        hop.agentKey = { publicKey: key.data.publicKey, label: key.data.label }
+        if (key.data.certificate) hop.certificate = key.data.certificate
+      } else if (key?.type === 'key') {
         const parsed = utils.parseKey(key.data.privateKey, key.data.passphrase)
         if (parsed instanceof Error) throw new Error(`Cannot use key "${key.data.label}": ${parsed.message}`)
         hop.privateKey = key.data.privateKey
@@ -150,7 +156,8 @@ export function agentFor(service: VaultService, target: ConnectTarget): VaultAge
   if (!('hostId' in target)) return undefined
   const vault = service.scope(vaultIdOf(target))
   if (!vault.host(target.hostId)?.data.agentForward) return undefined
-  return new VaultAgent(vault.keys())
+  // Keys kept in this computer's agent are offered too; that agent signs for them.
+  return new VaultAgent(vault.keys(), relayToAgent)
 }
 
 const label = (address: string, port: number) => (port === 22 ? address : `${address}:${port}`)
@@ -217,7 +224,7 @@ function connectHop(vault: VaultScope, hop: Hop, ask: Ask, track: (c: Client) =>
 
     // Auth order: saved key (with its certificate first, if it has one),
     // saved password, keyboard-interactive, then ask.
-    const tried = { none: false, certificate: false, key: false, stored: false, keyboard: false, prompts: 0 }
+    const tried = { none: false, agent: false, certificate: false, key: false, stored: false, keyboard: false, prompts: 0 }
     const cancelled = () => {
       failure = 'Authentication cancelled'
       fail(failure)
@@ -227,6 +234,11 @@ function connectHop(vault: VaultScope, hop: Hop, ask: Ask, track: (c: Client) =>
       if (!tried.none) {
         tried.none = true
         return next({ type: 'none', username })
+      }
+      // A key in this computer's agent: its certificate (if any), then the key, signed by the agent.
+      if (hop.agentKey && loginAgent && !tried.agent && allows('publickey')) {
+        tried.agent = true
+        return next({ type: 'agent', username, agent: loginAgent } as unknown as Parameters<NextAuthHandler>[0])
       }
       if (hop.privateKey && hop.certificate && !tried.certificate && allows('publickey')) {
         tried.certificate = true
@@ -283,12 +295,13 @@ function connectHop(vault: VaultScope, hop: Hop, ask: Ask, track: (c: Client) =>
       .on('close', () => fail('Connection closed'))
 
     const start = (sock?: ClientChannel | Socket) => {
+      const agent = loginAgent ?? hop.agent
       client.connect({
         host: address,
         port,
         username,
         ...(sock ? { sock } : {}),
-        ...(hop.agent ? { agent: hop.agent } : {}),
+        ...(agent ? { agent } : {}),
         readyTimeout: 120_000, // generous: includes time the user spends on prompts
         keepaliveInterval: hop.keepAlive * 1000, // 0 turns them off
         keepaliveCountMax: 3,
@@ -300,15 +313,29 @@ function connectHop(vault: VaultScope, hop: Hop, ask: Ask, track: (c: Client) =>
       useCertificates(client)
     }
 
-    if (!via && hop.proxy) {
-      connectThroughProxy(hop.proxy, address, port).then(start, (e: Error) => fail(e.message))
-      return
+    // The agent that holds the login key is found first: a clear error beats a refused login.
+    let loginAgent: ConnectionAgent | undefined
+    const reach = () => {
+      if (!via && hop.proxy) {
+        connectThroughProxy(hop.proxy, address, port).then(start, (e: Error) => fail(e.message))
+        return
+      }
+      if (!via) return start()
+      // Through the jump host: a TCP stream it opens to this hop stands in for a socket.
+      via.forwardOut('127.0.0.1', 0, address, port, (err, stream) => {
+        if (err) return fail(`The jump host could not reach ${hop.label}: ${err.message}`)
+        start(stream)
+      })
     }
-    if (!via) return start()
-    // Through the jump host: a TCP stream it opens to this hop stands in for a socket.
-    via.forwardOut('127.0.0.1', 0, address, port, (err, stream) => {
-      if (err) return fail(`The jump host could not reach ${hop.label}: ${err.message}`)
-      start(stream)
-    })
+    if (!hop.agentKey) return reach()
+    const { publicKey, label: keyLabel } = hop.agentKey
+    agentHolding(publicKey, keyLabel, agentPath()).then(
+      (real) => {
+        const { key, keys } = agentLoginKeys(publicKey, hop.certificate, agentCertificateKey)
+        loginAgent = new ConnectionAgent({ agent: real, key, keys }, hop.agent ?? null)
+        reach()
+      },
+      (e: Error) => fail(e.message),
+    )
   })
 }

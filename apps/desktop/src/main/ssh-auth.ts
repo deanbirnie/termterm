@@ -74,6 +74,27 @@ export function certificateKey(privateKey: string, passphrase: string | undefine
   }) as CertificateKey
 }
 
+/**
+ * A public key (one kept in an SSH agent) that logs in with its certificate.
+ * It cannot sign itself: the agent does, through the connection's agent. Null
+ * when the certificate is for another key.
+ */
+export function agentCertificateKey(key: ParsedKey, certificate: string): ParsedKey | null {
+  let cert: { type: string; blob: Buffer }
+  try {
+    cert = certificateBlob(key, certificate)
+  } catch {
+    return null
+  }
+  const rsa = key.type === 'ssh-rsa'
+  return Object.create(key, {
+    type: { value: rsa ? `rsa-sha2-512${CERT_SUFFIX}` : cert.type },
+    getPublicSSH: { value: () => cert.blob },
+    [SIGNATURE_ALGO]: { value: rsa ? 'rsa-sha2-512' : key.type },
+    [KEY_TYPE]: { value: key.type },
+  }) as CertificateKey
+}
+
 const isCertificateKey = (key: unknown): key is CertificateKey =>
   !!key && typeof key === 'object' && SIGNATURE_ALGO in key
 
@@ -126,11 +147,16 @@ export function useCertificates(client: Client): void {
 
 // ---- agent forwarding -------------------------------------------------------
 
-/** A key the forwarded agent offers: a vault key, or that key with its certificate. */
+/**
+ * A key the forwarded agent offers: a vault key, or that key with its
+ * certificate. One kept in an SSH agent on this computer is signed for by
+ * that agent (`relay`, with the plain key's blob).
+ */
 interface AgentKey {
   blob: Buffer
   comment: string
   key: ParsedKey
+  relay?: Buffer
 }
 
 export interface VaultKey {
@@ -138,7 +164,12 @@ export interface VaultKey {
   privateKey: string
   passphrase?: string
   certificate?: string
+  publicKey?: string
+  source?: 'agent'
 }
+
+/** Signs with a key kept in this computer's SSH agent: (plain key blob, data, flags) → the agent's whole answer. */
+export type AgentRelay = (blob: Buffer, data: Buffer, flags: number) => Promise<Buffer>
 
 const SSH_AGENT_FAILURE = 5
 const SSH_AGENTC_REQUEST_IDENTITIES = 11
@@ -156,9 +187,28 @@ const SSH_AGENT_RSA_SHA2_512 = 4
 export class VaultAgent extends BaseAgent {
   private readonly keys: AgentKey[] = []
 
-  constructor(vaultKeys: VaultKey[]) {
+  private readonly relay?: AgentRelay
+
+  constructor(vaultKeys: VaultKey[], relay?: AgentRelay) {
     super()
+    this.relay = relay
     for (const k of vaultKeys) {
+      if (k.source === 'agent') {
+        if (!relay || !k.publicKey) continue
+        const parsed = utils.parseKey(k.publicKey)
+        if (parsed instanceof Error) continue
+        const key = Array.isArray(parsed) ? parsed[0]! : parsed
+        const blob = key.getPublicSSH()
+        this.keys.push({ blob, comment: k.label, key, relay: blob })
+        if (k.certificate) {
+          try {
+            this.keys.push({ blob: certificateBlob(key, k.certificate).blob, comment: `${k.label} (certificate)`, key, relay: blob })
+          } catch {
+            // a certificate for another key: offer the key alone
+          }
+        }
+        continue
+      }
       let key: ParsedKey
       try {
         key = parsePrivate(k.privateKey, k.passphrase)
@@ -193,6 +243,8 @@ export class VaultAgent extends BaseAgent {
   /** A stream speaking the agent protocol; ssh2 pipes each forwarded agent channel to one. */
   getStream(cb: (err: Error | null, stream?: Duplex) => void): void {
     let pending = Buffer.alloc(0)
+    // Answers go back in order, though one from this computer's agent can take a while (an approval prompt).
+    let queue: Promise<void> = Promise.resolve()
     const stream = new Duplex({
       read() {},
       write: (chunk: Buffer, _encoding, done) => {
@@ -201,7 +253,10 @@ export class VaultAgent extends BaseAgent {
           const length = pending.readUInt32BE(0)
           const message = pending.subarray(4, 4 + length)
           pending = pending.subarray(4 + length)
-          stream.push(str(this.answer(message)))
+          const answer = this.answer(message)
+          queue = queue.then(async () => {
+            stream.push(str(await answer))
+          })
         }
         done()
       },
@@ -209,7 +264,7 @@ export class VaultAgent extends BaseAgent {
     cb(null, stream)
   }
 
-  private answer(message: Buffer): Buffer {
+  private answer(message: Buffer): Buffer | Promise<Buffer> {
     try {
       if (message[0] === SSH_AGENTC_REQUEST_IDENTITIES) {
         const count = Buffer.alloc(4)
@@ -233,6 +288,10 @@ export class VaultAgent extends BaseAgent {
         const flags = message.readUInt32BE(at)
         const found = this.keys.find((k) => k.blob.equals(blob))
         if (!found) return Buffer.from([SSH_AGENT_FAILURE])
+        if (found.relay && this.relay) {
+          // The key is in this computer's agent: it signs (and may ask the user first).
+          return this.relay(found.relay, data, flags).catch(() => Buffer.from([SSH_AGENT_FAILURE]))
+        }
         let algo: string = found.key.type
         let hash: string | undefined
         if (algo === 'ssh-rsa') {
