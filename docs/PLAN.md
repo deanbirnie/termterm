@@ -302,6 +302,83 @@ Rules for all three:
 - **Owner** (members, renaming and deleting the vault) apart from Admin, and
   an **Editor** who changes items but not members.
 
+### Batch 16 — Keys in an SSH agent: Bitwarden, 1Password, OpenSSH (planned; desktop only)
+
+Asked for by the owner on 2026-12-09. A key can stay in a password manager
+that acts as an SSH agent; termterm asks the agent to sign and never holds the
+private key. Built for any agent that speaks the OpenSSH agent protocol, with
+Bitwarden as the case to check by hand.
+
+What Bitwarden does (its help pages "SSH agent" and "About SSH", read
+2026-12-09):
+
+- The agent is in the **desktop app only** (Windows, macOS, Linux, Snap,
+  Flatpak); the mobile apps have none. It is turned on in Settings → "Enable
+  SSH agent", and works only while the app runs and the vault is unlocked.
+- Linux and macOS: a socket, `~/.bitwarden-ssh-agent.sock` (other places for
+  Snap, Flatpak and the Mac App Store). Windows: the OpenSSH Authentication
+  Agent service must be turned off; the pipe it then uses is not named in the
+  help pages (expected `\\.\pipe\openssh-ssh-agent`, to be checked).
+- Ed25519 and RSA (SHA-256 and SHA-512) keys; no ECDSA. Key items have no
+  certificate field. It can ask the user to approve each use ("Ask for
+  authorization when using SSH agent"). It offers every key it has, one after
+  another: a client cannot pick one. Agent forwarding is supported.
+
+Decisions to confirm with the owner before starting:
+
+- Desktop only. On Android, hosts that use an agent key show "Uses a key in
+  an SSH agent on a computer: not available on Android" and do not connect.
+- One general feature ("SSH agent"), not a Bitwarden-only one; Bitwarden,
+  1Password, KeePassXC and OpenSSH's own agent all work the same way.
+- Fetching private keys out of Bitwarden (its CLI or API) is not planned: it
+  would put the keys back into termterm, which this feature exists to avoid.
+
+Work:
+
+- [ ] **Agent keys in the keychain.** A new kind of key item: "Key in an SSH
+      agent", holding only its public key line and label (no private key), so
+      it syncs and can be chosen on hosts and identities like any key. Added
+      by picking from the list the agent offers (or pasting the public key).
+      The keychain shows which agent keys the agent offers now and which it
+      does not ("not in the agent: unlock Bitwarden?")
+- [ ] **Certificates for agent keys.** An OpenSSH certificate can be added to
+      an agent key as to any key (it is public, so termterm keeps it); the
+      login presents the certificate and the agent signs. Extends
+      `useCertificates` in `apps/desktop/src/main/ssh-auth.ts` to sign through
+      the agent (RSA with the SHA-512 flag)
+- [ ] **Finding the agent** (Settings → SSH agent, this device only, not
+      synced): Automatic, or a path. Automatic tries `SSH_AUTH_SOCK`, then the
+      known Bitwarden sockets (normal, Snap, Flatpak, Mac App Store), then on
+      Windows the OpenSSH pipe. An app opened from the desktop does not see
+      `SSH_AUTH_SOCK` from shell start-up files, so the known places matter.
+      The page shows which agent was found and how many keys it offers
+- [ ] **Logging in with an agent key** (desktop): the connection asks the
+      agent to sign with that one key only, so a server's limit on attempts
+      is not used up on other keys. Works for jump hosts, files (SFTP) and
+      port forwards, which share the connection code (`ssh-connect.ts`).
+      Signing waits up to two minutes, for an approval prompt in the agent
+- [ ] **Agent forwarding with agent keys.** The agent a server is given
+      (`VaultAgent`) also lists the vault's agent keys and passes their sign
+      requests on to the real agent, so its approval prompt still appears
+- [ ] **Your own key in a shared vault** can be an agent key: only its public
+      key goes into the vault, the private key stays in the member's agent
+- [ ] **Clear errors**: no agent found; agent refused (Bitwarden locked or its
+      agent turned off); key not in the agent; signing refused or not
+      approved in time; an agent key used on Android
+- [ ] **Tests**: unit tests for the new key kind and its sync; the desktop
+      e2e and the real-OpenSSH check against OpenSSH's own `ssh-agent` (a
+      socket on Linux), including a certificate, a jump host, an approval
+      that is refused (an agent that answers "failure"), and forwarding. On
+      the Windows CI job, a check that the OpenSSH agent pipe is found and
+      signs. Bitwarden itself cannot run in CI: the owner checks it by hand
+      on Windows and Linux before release
+- [ ] **Docs**: user guide "Keys in Bitwarden or another SSH agent" (set-up
+      per platform, including turning off the Windows OpenSSH agent service
+      for Bitwarden), README security model
+
+Out of scope: Android agent support, PuTTY's Pageant, choosing an agent per
+host, keys fetched from Bitwarden's CLI or API.
+
 ### Back burner (only when the owner asks)
 
 - [ ] Windows code signing: sign the installer so SmartScreen stops warning.
