@@ -18,7 +18,7 @@ import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import type { AgentKeyView, AgentStatus } from '@termterm/app'
 import { createRequire } from 'node:module'
-import type { OpenSSHAgent as OpenSSHAgentType, ParsedKey } from 'ssh2'
+import type { BaseAgent as BaseAgentType, OpenSSHAgent as OpenSSHAgentType, ParsedKey } from 'ssh2'
 
 // Loaded the way ssh-auth.ts loads it, so this also runs outside the bundle (in the OpenSSH check).
 const { BaseAgent, OpenSSHAgent, utils } = createRequire(import.meta.url)('ssh2') as typeof import('ssh2')
@@ -143,9 +143,9 @@ export function agentLoginKeys(publicKeyLine: string, certificate: string | unde
  */
 export class ConnectionAgent extends BaseAgent {
   private readonly login: { agent: OpenSSHAgent; key: ParsedKey; keys: ParsedKey[] } | null
-  private readonly forward: BaseAgent | null
+  private readonly forward: BaseAgentType | null
 
-  constructor(login: { agent: OpenSSHAgent; key: ParsedKey; keys: ParsedKey[] } | null, forward: BaseAgent | null) {
+  constructor(login: { agent: OpenSSHAgent; key: ParsedKey; keys: ParsedKey[] } | null, forward: BaseAgentType | null) {
     super()
     this.login = login
     this.forward = forward
