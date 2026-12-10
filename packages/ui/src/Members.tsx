@@ -1,7 +1,8 @@
 import { TriangleAlert, UserMinus } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
-import type { MemberView, VaultSnapshot, VaultView } from '@termterm/app'
+import type { AgentKeyView, MemberView, VaultSnapshot, VaultView } from '@termterm/app'
 import { api } from './api'
+import { useAppInfo } from './Update'
 import { Button, ErrorText, Field, Modal, PasswordInput, useAction } from './ui'
 
 /**
@@ -179,6 +180,8 @@ function AddMember({ vaultId, onAdded }: { vaultId: string; onAdded: () => void 
 /** Your own key for the shared vault shown: only your devices can use it; the admins see its public half. */
 function OwnKey({ snapshot }: { snapshot: VaultSnapshot }) {
   const key = snapshot.sharedAs?.key
+  const canUseAgent = !!useAppInfo()?.capabilities.sshAgent
+  const [agentKeys, setAgentKeys] = useState<AgentKeyView[] | null>(null)
   const [importing, setImporting] = useState(false)
   const [privateKey, setPrivateKey] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -244,14 +247,44 @@ function OwnKey({ snapshot }: { snapshot: VaultSnapshot }) {
           </div>
         </form>
       ) : (
-        <div className="panel-actions">
-          <Button disabled={busy} onClick={() => void run(() => api.generateMemberKey('ed25519'))}>
-            Make a new key
-          </Button>
-          <Button variant="ghost" onClick={() => setImporting(true)}>
-            Import a key you have
-          </Button>
-        </div>
+        <>
+          <div className="panel-actions">
+            <Button disabled={busy} onClick={() => void run(() => api.generateMemberKey('ed25519'))}>
+              Make a new key
+            </Button>
+            <Button variant="ghost" onClick={() => setImporting(true)}>
+              Import a key you have
+            </Button>
+            {canUseAgent && (
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => setAgentKeys((await api.agentStatus()).agents.flatMap((a) => a.keys)))
+                }
+              >
+                Use a key in your SSH agent
+              </Button>
+            )}
+          </div>
+          {agentKeys && (
+            <ul className="vault-list" aria-label="Keys in your SSH agent">
+              {agentKeys.length === 0 && (
+                <li className="muted">No keys found. Is Bitwarden open and unlocked, with its SSH agent turned on?</li>
+              )}
+              {agentKeys.map((k) => (
+                <li key={k.publicKey}>
+                  <span>
+                    <strong>{k.comment || '(no name)'}</strong> <span className="muted mono">{k.fingerprint}</span>
+                  </span>
+                  <Button disabled={busy} onClick={() => void run(() => api.useAgentMemberKey(k.publicKey))}>
+                    Use this key
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
       <ErrorText error={error} />
     </section>

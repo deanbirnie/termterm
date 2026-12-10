@@ -1,6 +1,6 @@
 import { TriangleAlert } from 'lucide-react'
 import { useEffect, useState, type FormEvent } from 'react'
-import type { Settings, LocalShell, VaultSnapshot } from '@termterm/app'
+import type { AgentStatus, Settings, LocalShell, VaultSnapshot } from '@termterm/app'
 import { api } from '../api'
 import {
   DEFAULT_LINE_HEIGHT,
@@ -39,6 +39,7 @@ export function SettingsPage({ synced, snapshot }: { synced: boolean; snapshot: 
       <h2 className="section-title spaced">Terminal</h2>
       <TerminalAppearance />
       <DefaultShell />
+      <SshAgentSettings />
       <h2 className="section-title spaced">Master password</h2>
       <ChangePassword synced={synced} />
       <h2 className="section-title spaced">Export and import</h2>
@@ -48,6 +49,71 @@ export function SettingsPage({ synced, snapshot }: { synced: boolean; snapshot: 
       <AboutCard />
       <UpdatePreference />
     </div>
+  )
+}
+
+/** Where termterm finds the SSH agent (Bitwarden's) on this computer, and what it offers. Desktop only. */
+function SshAgentSettings() {
+  const info = useAppInfo()
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [path, setPath] = useState('')
+  const [status, setStatus] = useState<AgentStatus | null>(null)
+  const { busy, error, run } = useAction()
+  const look = () => run(async () => setStatus(await api.agentStatus()))
+  useEffect(() => {
+    if (!info?.capabilities.sshAgent) return
+    void api.settings().then((s) => {
+      setSettings(s)
+      setPath(s.sshAgentPath ?? '')
+    })
+    void look()
+  }, [info?.capabilities.sshAgent])
+  if (!info?.capabilities.sshAgent || !settings) return null
+  const save = (e: FormEvent) => {
+    e.preventDefault()
+    void run(async () => {
+      setSettings(await api.saveSettings({ sshAgentPath: path.trim() }))
+      setStatus(await api.agentStatus())
+    })
+  }
+  return (
+    <>
+      <h2 className="section-title spaced">SSH agent</h2>
+      <form className="form-card" onSubmit={save} aria-label="SSH agent">
+        <p className="field-hint">
+          Keys kept in an SSH agent, such as Bitwarden&apos;s, can log in without their private key ever being stored in
+          termterm. Add them under Keychain → Key from SSH agent.
+        </p>
+        <Field
+          label="Agent location"
+          hint="Leave empty to look in the usual places (Bitwarden's included). Or enter a socket path, or on Windows a pipe such as \\.\pipe\openssh-ssh-agent. This computer only."
+        >
+          <input className="mono" placeholder="Automatic" value={path} onChange={(e) => setPath(e.target.value)} />
+        </Field>
+        {status && (
+          <ul className="vault-list" aria-label="Agents found">
+            {status.agents.length === 0 && <li className="muted">No agent found. Is Bitwarden open and unlocked, with its SSH agent turned on?</li>}
+            {status.agents.map((a) => (
+              <li key={a.path}>
+                <span>
+                  <strong>{a.name}</strong> <span className="muted mono">{a.path}</span>
+                </span>
+                <span className="muted">{a.error ?? `${a.keys.length} key${a.keys.length === 1 ? '' : 's'}`}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <ErrorText error={error} />
+        <div className="panel-actions">
+          <Button type="submit" disabled={busy || path.trim() === (settings.sshAgentPath ?? '')}>
+            Save
+          </Button>
+          <Button disabled={busy} onClick={() => void look()}>
+            Look again
+          </Button>
+        </div>
+      </form>
+    </>
   )
 }
 

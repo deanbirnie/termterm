@@ -406,6 +406,53 @@ certificate (the line from the `-cert.pub` file) under **Certificate**.
   and replace it.
 - When logging in, the certificate is offered first, then the key on its own.
 
+### Keys in Bitwarden (or another SSH agent) — desktop
+
+You can keep a key in **Bitwarden** and log in with it from termterm. The
+private key stays in Bitwarden: termterm keeps only the public key, and
+Bitwarden signs each login (and can ask you to approve it). 1Password,
+KeePassXC and OpenSSH's own agent work the same way.
+
+**Set up Bitwarden once, on each computer:**
+
+1. In the Bitwarden desktop app: **Settings → Enable SSH agent**. If you
+   want to approve each use, set **Ask for authorization when using SSH
+   agent**.
+2. **Windows only:** turn off the Windows OpenSSH agent, which uses the same
+   connection: **Services → OpenSSH Authentication Agent → Startup type:
+   Disabled**, then stop it.
+3. Keep Bitwarden open and unlocked while you connect.
+
+**Add the key to termterm:**
+
+1. **Keychain → Key from SSH agent.** termterm lists the keys Bitwarden
+   offers.
+2. Give the key a label and choose **Add**.
+3. If your servers use certificates, select the key and paste its
+   certificate under **Certificate** (Bitwarden has no place for one; termterm
+   keeps it).
+4. Choose the key on hosts or identities as usual.
+
+**Good to know:**
+
+- termterm finds Bitwarden by itself (also Snap, Flatpak and the Mac App
+  Store versions). If it does not, enter the agent's location under
+  **Settings → SSH agent**. That page also shows which agents it found and how
+  many keys each offers.
+- The key syncs to your other devices as a public key only. Each computer
+  needs Bitwarden (with the same key) to use it.
+- **Android:** hosts that use such a key cannot connect from the phone. To
+  use the key on the phone, copy its private key from Bitwarden's app and
+  paste it under **Keychain → Import key**; it is then stored in termterm.
+- If Bitwarden is closed, locked, or its SSH agent is off, connecting says so
+  before trying to log in. If you refuse the approval in Bitwarden, the login
+  stops with a message.
+- With **Agent forwarding** on, a server can use these keys too; Bitwarden
+  still asks you to approve each use.
+- Bitwarden supports Ed25519 and RSA keys.
+- In a shared vault, **Members → Your own key → Use a key in your SSH agent**
+  keeps your own key in Bitwarden too.
+
 ### Identities
 
 An identity is a login that several hosts share: a username with a key, a
@@ -587,6 +634,7 @@ keeps its newer copies and sends them back, so nothing is lost.
 | Terminal: line spacing and text size | How the terminal looks, on this device only. |
 | Terminal: suggest commands while typing | Turn suggestions on or off, and **Clear command history**. |
 | Terminal on this computer (desktop) | The shell that Ctrl+Shift+T and the Terminal button open. |
+| SSH agent (desktop) | Where to find Bitwarden's (or another) SSH agent; empty looks in the usual places. Shows the agents found. See [Keys in Bitwarden](#keys-in-bitwarden-or-another-ssh-agent--desktop). |
 | Master password | Change it. With sync on, this signs your other devices out until they enter the new one. |
 | Export and import | See [Export and import](#export-and-import). |
 | About and updates | The version you have, and whether to check for updates when the app starts. |

@@ -748,3 +748,27 @@ describe('several vaults on a device', () => {
     expect(() => s.addVault('Work')).toThrow('keeps one vault only')
   })
 })
+
+describe('keys kept in an SSH agent', () => {
+  const PUBLIC = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl bitwarden key'
+
+  it('keeps only the public key, logs hosts in with it, and survives an export and import', async () => {
+    const a = device('none').open()
+    await a.create('master-password')
+    const id = a.addAgentKey('Work key', PUBLIC)
+    expect(a.snapshot().keys).toMatchObject([{ id, label: 'Work key', agent: true, keyType: 'ssh-ed25519', hasPassphrase: false }])
+    expect(a.key(id)?.data).toMatchObject({ privateKey: '', publicKey: PUBLIC, source: 'agent' })
+    expect(() => a.addAgentKey('Again', `${PUBLIC.split(' ').slice(0, 2).join(' ')} other comment`)).toThrow('already in the vault')
+    expect(() => a.addAgentKey('Bad', 'ssh-ed25519 AAAAB3NzaC1yc2E=')).toThrow('Not an OpenSSH public key')
+    expect(() => a.addAgentKey('Cert', 'ssh-ed25519-cert-v01@openssh.com AAAA')).toThrow('Not an OpenSSH public key')
+
+    const host = a.saveHost(null, { label: 'box', address: 'box.test', port: 22, username: 'u', tags: [], keyId: id })
+    expect(a.host(host)?.data.keyId).toBe(id)
+
+    const { text } = await a.exportVault('export-password')
+    const b = device('none').open()
+    await b.create('master-password')
+    await b.importVault(text, 'export-password')
+    expect(b.snapshot().keys).toMatchObject([{ label: 'Work key', agent: true }])
+  })
+})

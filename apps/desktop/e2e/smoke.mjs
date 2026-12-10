@@ -1453,8 +1453,9 @@ try {
   {
     const opensshDir = join(tmp, 'openssh')
     mkdirSync(opensshDir, { recursive: true })
-    const { spawn } = await import('node:child_process')
+    const { spawn, execFileSync } = await import('node:child_process')
     const helper = spawn(process.execPath, [join(here, '../../mobile/ssh-test/openssh.cjs'), opensshDir], { stdio: ['ignore', 'ignore', 'inherit'] })
+    let sshAgentProcess
     try {
       for (let i = 0; i < 200 && !existsSync(join(opensshDir, 'openssh.properties')); i++) await new Promise((r) => setTimeout(r, 100))
       const props = Object.fromEntries(readFileSync(join(opensshDir, 'openssh.properties'), 'utf8').trim().split('\n').map((l) => l.split('=')))
@@ -1522,9 +1523,56 @@ try {
       assert.match(rows, /^1$/m, `the forwarded agent should list the certificate once:\n${rows}`)
       await shot(page, '25-openssh-terminal')
       step('logged in to OpenSSH with the certificate through the SOCKS5 proxy; the server sees the forwarded agent')
+
+      // A key that stays in an SSH agent, as Bitwarden keeps it: only the
+      // agent has the private key; termterm keeps the public key and the certificate.
+      const agentSock = join(opensshDir, 'agent.sock')
+      sshAgentProcess = spawn('ssh-agent', ['-D', '-a', agentSock], { stdio: 'ignore' })
+      for (let i = 0; i < 50 && !existsSync(agentSock); i++) await new Promise((r) => setTimeout(r, 100))
+      execFileSync('ssh-add', ['-q', join(opensshDir, 'rsa')], { env: { ...process.env, SSH_AUTH_SOCK: agentSock } })
+      await page.getByRole('button', { name: 'Vault', exact: true }).click()
+      await navF('Settings').click()
+      const agentSettings = page.getByRole('form', { name: 'SSH agent' })
+      await agentSettings.getByLabel('Agent location').fill(agentSock)
+      await agentSettings.getByRole('button', { name: 'Save' }).click()
+      await agentSettings.getByText('1 key', { exact: true }).waitFor()
+      step('Settings finds the SSH agent at the location given, and how many keys it offers')
+
+      await navF('Keychain').click()
+      await page.getByRole('button', { name: 'Key from SSH agent' }).click()
+      const fromAgent = page.getByRole('complementary', { name: 'Key from SSH agent' })
+      await fromAgent.getByLabel('Label for rsa').fill('In the agent')
+      await page.waitForTimeout(500) // the panel slides in
+      await shot(page, '31-key-from-agent')
+      await fromAgent.getByRole('button', { name: 'Add' }).click()
+      await page.getByText(/In your SSH agent \(such as Bitwarden\)/).waitFor()
+      await certSection.getByLabel('Certificate').fill(readKey('rsa-cert.pub'))
+      await certSection.getByRole('button', { name: 'Add certificate' }).click()
+      await certSection.getByText('rsa-cert', { exact: true }).waitFor()
+      step('a key from the agent is added with only its public key, and given its certificate')
+
+      await navF('Hosts').click()
+      await page.locator('.card', { hasText: 'CA box' }).click()
+      await page.getByLabel('Key', { exact: true }).selectOption({ label: 'In the agent' })
+      await page.getByRole('button', { name: 'Save changes' }).click()
+      await page.getByRole('complementary', { name: 'Host details' }).getByRole('button', { name: 'Connect', exact: true }).click()
+      await page.waitForTimeout(800)
+      await page.keyboard.type('echo via-agent-$((6*7))')
+      await page.keyboard.press('Enter')
+      await page.locator('.pane:not([hidden]) .xterm-rows').getByText('via-agent-42', { exact: true }).waitFor()
+      step('logged in to OpenSSH with the agent key and its certificate, the agent signing (as Bitwarden would)')
+
+      // The agent is stopped (Bitwarden closed or locked): a clear error, before any login.
+      sshAgentProcess.kill()
+      await page.getByRole('button', { name: 'Vault', exact: true }).click()
+      await page.locator('.card', { hasText: 'CA box' }).click()
+      await page.getByRole('complementary', { name: 'Host details' }).getByRole('button', { name: 'Connect', exact: true }).click()
+      await page.getByText(/no SSH agent answered\. Open Bitwarden, unlock it/).waitFor()
+      step('with the agent gone, connecting says to open and unlock Bitwarden')
       await f.app.close()
     } finally {
       helper.kill()
+      sshAgentProcess?.kill()
     }
   }
 
