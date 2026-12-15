@@ -74,10 +74,10 @@ dependencies {
     implementation project(':capacitor-android')
     // SSH for the native plugin. JSch uses Bouncy Castle for Ed25519 and
     // other modern algorithms that older Android versions do not provide.
-    implementation 'com.github.mwiede:jsch:2.28.8'
+    implementation 'com.github.mwiede:jsch:2.28.9'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
     // The system fingerprint / face prompt, for unlocking the vault.
-    implementation 'androidx.biometric:biometric:1.1.0'
+    implementation 'androidx.biometric:biometric:1.4.0'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
