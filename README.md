@@ -132,7 +132,7 @@ Chromium-based browser).
 
 ## Getting started
 
-Requires Node 22.18 or newer.
+Requires Node 22.18 or newer; building the Android app needs Node 24 (Capacitor 9).
 
 ```bash
 npm install
@@ -188,7 +188,8 @@ The files land in `apps/desktop/release/`.
 ## Android app
 
 `apps/mobile` is the Android app: the same interface in a native shell, with
-SSH provided by a native plugin. It does vault, sync and terminal sessions
+SSH provided by a native plugin. It needs **Android 8.0 or newer** (since 0.15;
+earlier releases ran on Android 7). It does vault, sync and terminal sessions
 (password, key and keyboard-interactive logins, host key verification), with an
 extra key row for Esc, Tab, Ctrl and the arrows.
 
