@@ -292,8 +292,10 @@ jobs:
       # key, so no certificate check), so a broken check shows up here first.
       - name: Check the APK
         run: |
-          apk="$(ls apps/mobile/android/app/build/outputs/apk/debug/*.apk)"
           name="$(node -p "require('./apps/mobile/package.json').version")-debug"
+          # The release workflow finds its APK by this name: check it here first.
+          apk="apps/mobile/android/app/build/outputs/apk/debug/termterm-$name.apk"
+          ls "$apk"
           .github/scripts/check-apk.sh "$apk" "$name"
       # Known vulnerabilities in the Maven libraries the app ships (npm audit
       # does not see them).

@@ -14,6 +14,12 @@ def appVersion = new groovy.json.JsonSlurper().parse(file('../../package.json'))
 def versionParts = appVersion.tokenize('-')[0].tokenize('.').collect { it as int }
 def appVersionCode = versionParts[0] * 1000000 + versionParts[1] * 1000 + versionParts[2]
 
+// Gives "termterm-<version>-debug.apk" and "termterm-<version>-release.apk"
+// (the release workflow looks for the latter by name).
+base {
+    archivesName = "termterm-${appVersion}"
+}
+
 android {
     namespace = "dev.termterm.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -23,8 +29,6 @@ android {
         // The target SDK follows compileSdk (Android Gradle Plugin 9).
         versionCode appVersionCode
         versionName appVersion
-        // Gives "termterm-<version>-debug.apk" and "termterm-<version>-release.apk".
-        setProperty('archivesBaseName', "termterm-${appVersion}")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
