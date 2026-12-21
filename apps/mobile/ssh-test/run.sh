@@ -20,9 +20,9 @@ fetch() {
   curl -fsSL --retry 3 -o "$work/$2" "https://repo1.maven.org/maven2/$1/$2"
   echo "$3  $work/$2" | sha256sum --check --quiet
 }
-fetch com/github/mwiede/jsch/2.28.8 jsch-2.28.8.jar 2afca1357d816028f2ac33f22407d2488a68406682973949cebb1b8ea6688a8b
+fetch com/github/mwiede/jsch/2.28.9 jsch-2.28.9.jar c474d2eaebc8b7d9ff019d9bec37ede5d8d9a102ceae5fcec39b79cee0402c98
 fetch org/bouncycastle/bcprov-jdk18on/1.87 bcprov-jdk18on-1.87.jar 12d2d3dd82a9ec15e92ec7c7943ee64f6097c6dc12c07e984f1693b77565b9aa
-cp="$work/jsch-2.28.8.jar:$work/bcprov-jdk18on-1.87.jar"
+cp="$work/jsch-2.28.9.jar:$work/bcprov-jdk18on-1.87.jar"
 
 javac -nowarn -cp "$cp" -d "$work/classes" "$src"/*.java "$here/Smoke.java" "$here/OpenSsh.java"
 
